@@ -1,0 +1,75 @@
+name: Build validation
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  uploaders:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ACT-plugin
+            project: UniversalisPlugin
+          - name: standalone-baseline
+            project: UniversalisStandaloneUploader
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build uploader
+        shell: pwsh
+        run: |
+          msbuild "${{ matrix.project }}/${{ matrix.project }}.csproj" /restore /m /p:Configuration=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.project }}/bin/Release/net48/
+          if-no-files-found: error
+
+  deucalion:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal --target x86_64-pc-windows-msvc
+      - name: Build pinned upstream source
+        working-directory: lib/deucalion
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          rustc +nightly --version
+          cargo +nightly build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location deucalion
+          cargo +nightly build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          rustc +nightly shims/bcryptprimitives.rs -Copt-level=3 -Clto=fat --out-dir target/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deucalion-independent-build
+          path: |
+            lib/deucalion/target/release/deucalion.dll
+            lib/deucalion/target/release/deucalion_client.exe
+            lib/deucalion/target/release/bcryptprimitives.dll
+          if-no-files-found: error
