@@ -1,0 +1,64 @@
+name: QA
+
+on:
+  push:
+    branches:
+      - stage
+  workflow_call:
+    inputs:
+      upstream_only:
+        description: Test only the pinned upstream artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  act-plugin-smoke:
+    name: ACT Plugin smoke checks (${{ matrix.source }})
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(inputs.upstream_only && '["upstream"]' || '["upstream","candidate"]') }}
+
+    steps:
+      - name: Download pinned upstream DLL
+        if: matrix.source == 'upstream'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.9.0 --repo goaaats/universalis_act_plugin --pattern UniversalisPlugin.dll --dir artifacts
+          if ($LASTEXITCODE -ne 0) { throw "Upstream download failed" }
+          $expected = 'e0e0aca2b0a041d084082617d7d20c22dac4a6385ec31abd6423ecea0e2e10e9'
+          $actual = (Get-FileHash artifacts/UniversalisPlugin.dll -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "Upstream DLL checksum mismatch: $actual" }
+
+      - name: Checkout repository
+        if: matrix.source == 'candidate'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup MSBuild
+        if: matrix.source == 'candidate'
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Build candidate ACT Plugin
+        if: matrix.source == 'candidate'
+        run: |
+          msbuild UniversalisPlugin/UniversalisPlugin.csproj /restore /t:Build /p:Configuration=Release /p:Platform=AnyCPU
+          if ($LASTEXITCODE -ne 0) { throw "ACT Plugin build failed" }
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          Copy-Item UniversalisPlugin/bin/Release/net48/UniversalisPlugin.dll artifacts/
+
+      - name: Validate ACT Plugin artifact (smoke checks only)
+        run: |
+          $dll = Get-Item artifacts/UniversalisPlugin.dll -ErrorAction Stop
+          if ($dll.Length -eq 0) { throw "UniversalisPlugin.dll is empty" }
+          $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($dll.FullName)
+          if ($assembly.Name -ne 'UniversalisPlugin') { throw "Unexpected assembly name: $($assembly.Name)" }
+          $assembly
+          Get-FileHash $dll.FullName -Algorithm SHA256
+          Write-Host "Artifact smoke checks passed. Mock behavioral tests are not implemented."
