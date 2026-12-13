@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       upstream_only:
-        description: Test only the pinned upstream artifact
+        description: Run upstream artifact checks only
         type: boolean
         default: false
 
@@ -17,23 +17,37 @@ permissions:
 jobs:
   act-plugin-smoke:
     name: ACT Plugin smoke checks (${{ matrix.source }})
-    runs-on: windows-2022
+    runs-on: ${{ vars.QA_WINDOWS_RUNNER }}
     strategy:
       fail-fast: false
       matrix:
         source: ${{ fromJSON(inputs.upstream_only && '["upstream"]' || '["upstream","candidate"]') }}
 
     steps:
-      - name: Download pinned upstream DLL
+      - name: Download upstream DLL
         if: matrix.source == 'upstream'
         env:
           GH_TOKEN: ${{ github.token }}
+          QA_UPSTREAM_REPOSITORY: ${{ vars.QA_UPSTREAM_REPOSITORY }}
+          QA_UPSTREAM_TAG: ${{ vars.QA_UPSTREAM_TAG }}
+          QA_UPSTREAM_DLL_ASSET: ${{ vars.QA_UPSTREAM_DLL_ASSET }}
+          QA_UPSTREAM_DLL_SHA256: ${{ vars.QA_UPSTREAM_DLL_SHA256 }}
         run: |
-          gh release download v1.9.0 --repo goaaats/universalis_act_plugin --pattern UniversalisPlugin.dll --dir artifacts
+          foreach ($name in @('QA_UPSTREAM_REPOSITORY', 'QA_UPSTREAM_TAG', 'QA_UPSTREAM_DLL_ASSET', 'QA_UPSTREAM_DLL_SHA256')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Missing repository variable: $name"
+            }
+          }
+          if ($env:QA_UPSTREAM_DLL_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "QA_UPSTREAM_DLL_SHA256 must contain a 64-character SHA-256 digest"
+          }
+
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          gh release download "$env:QA_UPSTREAM_TAG" --repo "$env:QA_UPSTREAM_REPOSITORY" --pattern "$env:QA_UPSTREAM_DLL_ASSET" --output artifacts/UniversalisPlugin.dll
           if ($LASTEXITCODE -ne 0) { throw "Upstream download failed" }
-          $expected = 'e0e0aca2b0a041d084082617d7d20c22dac4a6385ec31abd6423ecea0e2e10e9'
+
           $actual = (Get-FileHash artifacts/UniversalisPlugin.dll -Algorithm SHA256).Hash
-          if ($actual -ne $expected) { throw "Upstream DLL checksum mismatch: $actual" }
+          if ($actual -ne $env:QA_UPSTREAM_DLL_SHA256) { throw "Upstream DLL checksum mismatch: $actual" }
 
       - name: Checkout repository
         if: matrix.source == 'candidate'
