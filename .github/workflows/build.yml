@@ -1,0 +1,86 @@
+name: Build Universalis
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-act-plugin:
+    name: Build Universalis ACT Plugin
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Build ACT Plugin
+        run: |
+          msbuild -version
+          msbuild UniversalisPlugin/UniversalisPlugin.csproj `
+            /restore `
+            /t:Build `
+            /p:Configuration=Release `
+            /p:Platform=AnyCPU
+
+      - name: Validate artifact
+        shell: pwsh
+        run: |
+          $dll = Get-Item "UniversalisPlugin/bin/Release/net48/UniversalisPlugin.dll" -ErrorAction Stop
+
+          if ($dll.Length -eq 0) {
+            throw "UniversalisPlugin.dll is empty"
+          }
+
+          [System.Reflection.AssemblyName]::GetAssemblyName($dll.FullName)
+          Get-FileHash $dll.FullName -Algorithm SHA256
+
+      - name: Upload ACT Plugin artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: UniversalisPlugin
+          path: UniversalisPlugin/bin/Release/net48/UniversalisPlugin.dll
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs:
+      - build-act-plugin
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download ACT Plugin artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: UniversalisPlugin
+          path: artifacts
+
+      - name: Validate artifact
+        run: |
+          test -s artifacts/UniversalisPlugin.dll
+          sha256sum artifacts/UniversalisPlugin.dll
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            artifacts/UniversalisPlugin.dll \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
