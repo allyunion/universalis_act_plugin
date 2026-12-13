@@ -1,0 +1,13 @@
+name: QA - Upstream Baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    uses: ./.github/workflows/qa.yml
+    with:
+      upstream_only: true

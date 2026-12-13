@@ -1,0 +1,78 @@
+name: QA
+
+on:
+  push:
+    branches:
+      - stage
+  workflow_call:
+    inputs:
+      upstream_only:
+        description: Run upstream artifact checks only
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  act-plugin-smoke:
+    name: ACT Plugin smoke checks (${{ matrix.source }})
+    runs-on: ${{ vars.QA_WINDOWS_RUNNER }}
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(inputs.upstream_only && '["upstream"]' || '["upstream","candidate"]') }}
+
+    steps:
+      - name: Download upstream DLL
+        if: matrix.source == 'upstream'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_UPSTREAM_REPOSITORY: ${{ vars.QA_UPSTREAM_REPOSITORY }}
+          QA_UPSTREAM_TAG: ${{ vars.QA_UPSTREAM_TAG }}
+          QA_UPSTREAM_DLL_ASSET: ${{ vars.QA_UPSTREAM_DLL_ASSET }}
+          QA_UPSTREAM_DLL_SHA256: ${{ vars.QA_UPSTREAM_DLL_SHA256 }}
+        run: |
+          foreach ($name in @('QA_UPSTREAM_REPOSITORY', 'QA_UPSTREAM_TAG', 'QA_UPSTREAM_DLL_ASSET', 'QA_UPSTREAM_DLL_SHA256')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Missing repository variable: $name"
+            }
+          }
+          if ($env:QA_UPSTREAM_DLL_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "QA_UPSTREAM_DLL_SHA256 must contain a 64-character SHA-256 digest"
+          }
+
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          gh release download "$env:QA_UPSTREAM_TAG" --repo "$env:QA_UPSTREAM_REPOSITORY" --pattern "$env:QA_UPSTREAM_DLL_ASSET" --output artifacts/UniversalisPlugin.dll
+          if ($LASTEXITCODE -ne 0) { throw "Upstream download failed" }
+
+          $actual = (Get-FileHash artifacts/UniversalisPlugin.dll -Algorithm SHA256).Hash
+          if ($actual -ne $env:QA_UPSTREAM_DLL_SHA256) { throw "Upstream DLL checksum mismatch: $actual" }
+
+      - name: Checkout repository
+        if: matrix.source == 'candidate'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup MSBuild
+        if: matrix.source == 'candidate'
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Build candidate ACT Plugin
+        if: matrix.source == 'candidate'
+        run: |
+          msbuild UniversalisPlugin/UniversalisPlugin.csproj /restore /t:Build /p:Configuration=Release /p:Platform=AnyCPU
+          if ($LASTEXITCODE -ne 0) { throw "ACT Plugin build failed" }
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          Copy-Item UniversalisPlugin/bin/Release/net48/UniversalisPlugin.dll artifacts/
+
+      - name: Validate ACT Plugin artifact (smoke checks only)
+        run: |
+          $dll = Get-Item artifacts/UniversalisPlugin.dll -ErrorAction Stop
+          if ($dll.Length -eq 0) { throw "UniversalisPlugin.dll is empty" }
+          $assembly = [System.Reflection.AssemblyName]::GetAssemblyName($dll.FullName)
+          if ($assembly.Name -ne 'UniversalisPlugin') { throw "Unexpected assembly name: $($assembly.Name)" }
+          $assembly
+          Get-FileHash $dll.FullName -Algorithm SHA256
+          Write-Host "Artifact smoke checks passed. Mock behavioral tests are not implemented."
